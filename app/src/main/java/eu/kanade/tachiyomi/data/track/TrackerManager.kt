@@ -6,6 +6,7 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.track.anilist.Anilist
 import eu.kanade.tachiyomi.data.track.bangumi.Bangumi
 import eu.kanade.tachiyomi.data.track.comick.Comick
+import eu.kanade.tachiyomi.data.track.googledoc.GoogleDoc
 import eu.kanade.tachiyomi.data.track.hikka.Hikka
 import eu.kanade.tachiyomi.data.track.kavita.Kavita
 import eu.kanade.tachiyomi.data.track.kitsu.Kitsu
@@ -32,6 +33,7 @@ class TrackerManager(
     val hikka: Hikka,
     val mangaBaka: MangaBaka,
     val comick: Comick,
+    val googleDoc: GoogleDoc,
 ) {
 
     val trackers = listOf(
@@ -47,6 +49,7 @@ class TrackerManager(
         suwayomi,
         hikka,
         comick,
+        googleDoc,
     )
 
     fun loggedInTrackers() = trackers.filter { it.isLoggedIn }

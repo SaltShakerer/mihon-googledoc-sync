@@ -47,6 +47,7 @@ import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.data.track.anilist.AnilistApi
 import eu.kanade.tachiyomi.data.track.bangumi.BangumiApi
 import eu.kanade.tachiyomi.data.track.comick.ComickApi
+import eu.kanade.tachiyomi.data.track.googledoc.GoogleDoc
 import eu.kanade.tachiyomi.data.track.hikka.HikkaApi
 import eu.kanade.tachiyomi.data.track.mangabaka.MangaBakaApi
 import eu.kanade.tachiyomi.data.track.myanimelist.MyAnimeListApi
@@ -113,7 +114,7 @@ data object SettingsTrackingScreen : SearchableSettings {
 
         val installedSources by produceState(initialValue = emptyList()) { value = sourceManager.getAll() }
         val enhancedTrackers = trackerManager.trackers
-            .filter { it is EnhancedTracker }
+            .filter { it is EnhancedTracker && it !is GoogleDoc }
             .partition { service ->
                 val acceptedSources = (service as EnhancedTracker).getAcceptedSources()
                 installedSources.any { it.id in acceptedSources }
@@ -185,6 +186,13 @@ data object SettingsTrackingScreen : SearchableSettings {
                         tracker = trackerManager.comick,
                         login = { context.openInBrowser(ComickApi.authUrl(), forceDefaultBrowser = true) },
                         logout = { dialog = LogoutDialog(trackerManager.comick) },
+                    ),
+                    Preference.PreferenceItem.TrackerPreference(
+                        tracker = trackerManager.googleDoc,
+                        login = {
+                            dialog = LoginDialog(trackerManager.googleDoc, MR.strings.track_google_doc_script_url)
+                        },
+                        logout = { dialog = LogoutDialog(trackerManager.googleDoc) },
                     ),
                     Preference.PreferenceItem.InfoPreference(stringResource(MR.strings.tracking_info)),
                 ),
