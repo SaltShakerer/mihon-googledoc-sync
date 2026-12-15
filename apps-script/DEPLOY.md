@@ -59,6 +59,25 @@ A successful login also enrolls the existing library in the background
 4. Go offline, read another chapter, come back online. The queued update
    should arrive with the date it was actually read, not the sync date.
 
+## Updating the script afterwards (clasp)
+
+Once the first deployment exists, updates automate with
+[clasp](https://github.com/google/clasp) instead of pasting code in the
+editor:
+
+1. In this `apps-script/` directory: `npm install`
+2. Copy `.clasp.json.example` to `.clasp.json` and set `scriptId` (Project
+   Settings in the Apps Script editor shows the Script ID).
+3. `npm run login` once (browser OAuth as the script owner).
+4. `npm run deploy` — pushes `Code.gs` + `appsscript.json` and deploys.
+   `appsscript.json` pins the web app to execute-as-me / anyone-anonymous,
+   so deployments created this way need no dashboard configuration.
+5. Confirm in Manage deployments that the `/exec` URL is unchanged; the
+   app only ever needs that one URL.
+
+Script Properties (`DOC_ID`, `SECRET`) are not managed by clasp and stay
+as set in step 2 — changing `DOC_ID` there is how pilot switches to live.
+
 ## 7. Go live
 
 1. Script properties: set `DOC_ID` to the original Doc's ID

@@ -1,0 +1,109 @@
+name: Release GoogleDoc
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 0.2.0'
+        required: true
+        type: string
+
+env:
+  MIHON_GITHUB_RELEASE: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-26.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: Determine version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          raw="${INPUT_VERSION:-$REF_NAME}"
+          version="${raw#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          python3 - "$version" <<'PY' >> "$GITHUB_OUTPUT"
+          import re, sys
+          version = sys.argv[1]
+          match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+          if not match:
+              raise SystemExit(f"Invalid version: {version!r} (expected X.Y.Z)")
+          major, minor, patch = (int(part) for part in match.groups())
+          if minor >= 100 or patch >= 100:
+              raise SystemExit(f"Invalid version: {version!r} (minor and patch must be below 100)")
+          print(f"version_code={1000 + major * 10000 + minor * 100 + patch}")
+          PY
+
+      - name: Apply version
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          path = pathlib.Path("app/build.gradle.kts")
+          text = path.read_text()
+          text, n1 = re.subn(r"versionCode = \d+", f"versionCode = {os.environ['VERSION_CODE']}", text)
+          text, n2 = re.subn(r'versionName = "[^"]*"', f'versionName = "{os.environ["VERSION_NAME"]}"', text)
+          assert n1 == 1 and n2 == 1, (n1, n2)
+          path.write_text(text)
+          PY
+
+      - name: Decode signing keystore
+        run: echo "$SIGNING_KEY" | base64 -d > "${{ runner.temp }}/mihon-googledoc.keystore"
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+
+      - name: Build signed release APK
+        run: ./gradlew assembleRelease -Pdist=local
+        env:
+          storeFile: ${{ runner.temp }}/mihon-googledoc.keystore
+          storePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          keyAlias: ${{ secrets.ALIAS }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Stage stable-named APK
+        run: cp app/build/outputs/apk/release/app-universal-release.apk mihon-googledoc.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Mihon GoogleDoc v${{ steps.version.outputs.version }}
+          body: |
+            Personal Mihon fork with GoogleDoc progress tracking.
+
+            Install or update in place from `mihon-googledoc.apk` (stable link:
+            `releases/latest/download/mihon-googledoc.apk`). Updates keep your
+            app data because every release is signed with the same key.
+          files: mihon-googledoc.apk
+          draft: false
+          prerelease: false

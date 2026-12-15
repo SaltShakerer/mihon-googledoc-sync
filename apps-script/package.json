@@ -1,0 +1,14 @@
+{
+  "name": "mihon-googledoc-apps-script",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Deployment tooling for the Mihon GoogleDoc sync endpoint. Run npm install once, copy .clasp.json.example to .clasp.json, set scriptId, then npm run login once.",
+  "scripts": {
+    "login": "clasp login",
+    "push": "clasp push --force",
+    "deploy": "clasp push --force && clasp deploy --description \"Mihon GoogleDoc sync\""
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.0.0"
+  }
+}
