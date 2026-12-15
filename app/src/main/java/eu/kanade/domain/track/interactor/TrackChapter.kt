@@ -5,15 +5,26 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.domain.track.model.toDbTrack
 import eu.kanade.domain.track.model.toDomainTrack
 import eu.kanade.domain.track.service.DelayedTrackingUpdateWorker
+import eu.kanade.domain.track.service.ReadEventWorker
 import eu.kanade.domain.track.store.DelayedTrackingStore
+import eu.kanade.domain.track.store.ReadEventStore
+import eu.kanade.tachiyomi.data.track.EnhancedTracker
+import eu.kanade.tachiyomi.data.track.ReadEventTracker
+import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.UpsertTrack
+import java.util.UUID
+import kotlin.time.Clock
+import kotlin.time.Instant
+import tachiyomi.domain.track.model.Track as DomainTrack
 
 @Inject
 class TrackChapter(
@@ -21,16 +32,39 @@ class TrackChapter(
     private val trackerManager: TrackerManager,
     private val upsertTrack: UpsertTrack,
     private val delayedTrackingStore: DelayedTrackingStore,
+    private val readEventStore: ReadEventStore,
+    private val getManga: GetManga,
+    private val sourceManager: SourceManager,
+    private val addTracks: AddTracks,
 ) {
 
-    suspend fun await(context: Context, mangaId: Long, chapterNumber: Double, setupJobOnFailure: Boolean = true) {
+    suspend fun await(
+        context: Context,
+        mangaId: Long,
+        chapterNumber: Double,
+        setupJobOnFailure: Boolean = true,
+        readAt: Instant = Clock.System.now(),
+    ) {
         coroutineScope {
-            val tracks = getTracks.await(mangaId)
+            var tracks = getTracks.await(mangaId)
+            tracks = enrollReadEventTrackersIfNeeded(mangaId, tracks)
             if (tracks.isEmpty()) return@coroutineScope
 
             tracks.mapNotNull { track ->
                 val service = trackerManager.get(track.trackerId)
-                if (service == null || !service.isLoggedIn || chapterNumber <= track.lastChapterRead) {
+                if (service == null || !service.isLoggedIn) {
+                    return@mapNotNull null
+                }
+
+                if (service is ReadEventTracker) {
+                    return@mapNotNull async {
+                        runCatching {
+                            recordReadEvent(context, track, service, mangaId, chapterNumber, readAt, setupJobOnFailure)
+                        }
+                    }
+                }
+
+                if (chapterNumber <= track.lastChapterRead) {
                     return@mapNotNull null
                 }
 
@@ -58,6 +92,86 @@ class TrackChapter(
                 .awaitAll()
                 .mapNotNull { it.exceptionOrNull() }
                 .forEach { logcat(LogPriority.WARN, it) }
+        }
+    }
+
+    suspend fun flushReadEvents() {
+        readEventStore.getItems().forEach { event ->
+            val track = getTracks.awaitOne(event.trackId)
+            if (track == null) {
+                readEventStore.remove(event.eventId)
+                return@forEach
+            }
+
+            val tracker = trackerManager.get(track.trackerId)
+            val service = tracker as? ReadEventTracker
+            if (tracker == null || !tracker.isLoggedIn || service == null) {
+                return@forEach
+            }
+
+            try {
+                val updatedTrack = service.onChapterReadEvent(
+                    track.toDbTrack(),
+                    event.chapterNumber,
+                    Instant.fromEpochMilliseconds(event.readAt),
+                )
+                upsertTrack.await(updatedTrack.toDomainTrack(idRequired = true)!!)
+                readEventStore.remove(event.eventId)
+            } catch (e: Exception) {
+                logcat(LogPriority.WARN, e) { "Failed to flush read event ${event.eventId}" }
+            }
+        }
+    }
+
+    private suspend fun enrollReadEventTrackersIfNeeded(
+        mangaId: Long,
+        tracks: List<DomainTrack>,
+    ): List<DomainTrack> {
+        val unenrolled = trackerManager.loggedInTrackers()
+            .filterIsInstance<EnhancedTracker>()
+            .filter { it is ReadEventTracker }
+            .filter { service -> tracks.none { it.trackerId == (service as Tracker).id } }
+        if (unenrolled.isEmpty()) {
+            return tracks
+        }
+
+        val manga = getManga.await(mangaId) ?: return tracks
+        val source = sourceManager.getOrStub(manga.source)
+        if (unenrolled.none { it.accept(source) }) {
+            return tracks
+        }
+
+        addTracks.bindEnhancedTrackers(manga, source)
+        return getTracks.await(mangaId)
+    }
+
+    private suspend fun recordReadEvent(
+        context: Context,
+        track: DomainTrack,
+        service: ReadEventTracker,
+        mangaId: Long,
+        chapterNumber: Double,
+        readAt: Instant,
+        setupJobOnFailure: Boolean,
+    ) {
+        val event = ReadEventStore.ReadEventItem(
+            eventId = UUID.randomUUID().toString(),
+            trackId = track.id,
+            mangaId = mangaId,
+            chapterNumber = chapterNumber,
+            readAt = readAt.toEpochMilliseconds(),
+        )
+        readEventStore.add(event)
+
+        try {
+            val updatedTrack = service.onChapterReadEvent(track.toDbTrack(), chapterNumber, readAt)
+            upsertTrack.await(updatedTrack.toDomainTrack(idRequired = true)!!)
+            readEventStore.remove(event.eventId)
+        } catch (e: Exception) {
+            if (setupJobOnFailure) {
+                ReadEventWorker.setupTask(context)
+            }
+            throw e
         }
     }
 }
