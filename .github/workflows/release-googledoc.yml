@@ -106,4 +106,4 @@ jobs:
             app data because every release is signed with the same key.
           files: mihon-googledoc.apk
           draft: false
-          prerelease: false
+          prerelease: false 
