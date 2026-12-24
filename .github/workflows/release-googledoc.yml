@@ -82,6 +82,15 @@ jobs:
           keyAlias: ${{ secrets.ALIAS }}
           keyPassword: ${{ secrets.KEY_PASSWORD }}
 
+      - name: Verify APK signature
+        env:
+          EXPECTED_SHA256: fa658f45ed9508daa809f90ba674af1bc065ebaf8c6e7f5101f3fbce97992693
+        run: |
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -type d | sort -V | tail -n 1)
+          "$BUILD_TOOLS/apksigner" verify --print-certs \
+            app/build/outputs/apk/release/app-universal-release.apk > apk-certs.txt
+          grep -qi "SHA-256 digest: $EXPECTED_SHA256" apk-certs.txt
+
       - name: Stage stable-named APK
         run: cp app/build/outputs/apk/release/app-universal-release.apk mihon-googledoc.apk
 
