@@ -35,7 +35,7 @@ android {
     namespace = "eu.kanade.tachiyomi"
 
     defaultConfig {
-        applicationId = "app.mihon"
+        applicationId = "app.mihon.googledoc"
 
         versionCode = 39
         versionName = "0.21.3"
@@ -53,6 +53,8 @@ android {
                 storePassword = System.getenv("storePassword")
                 keyAlias = System.getenv("keyAlias")
                 keyPassword = System.getenv("keyPassword")
+                isV1SigningEnabled = true
+                isV2SigningEnabled = true
             }
         }
     } else if (keystorePropertiesFile.exists()) {
@@ -64,6 +66,8 @@ android {
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
+                isV1SigningEnabled = true
+                isV2SigningEnabled = true
             }
         }
     }
