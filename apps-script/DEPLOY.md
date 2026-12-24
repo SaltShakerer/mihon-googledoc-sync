@@ -12,6 +12,9 @@ copy's document ID (the segment in its URL between `/d/` and `/edit`).
 
 1. Go to https://script.google.com and create a new project.
 2. Replace the contents of `Code.gs` with this repo's `apps-script/Code.gs`.
+   Check Project Settings → time zone matches your phone's time zone (this
+   governs how read dates are formatted); it defaults to your Google Account
+   time zone.
 3. Project Settings (gear icon) → Script properties → add:
    - `DOC_ID` = the pilot copy's document ID
    - `SECRET` = any long random string (you will reuse this in the app)

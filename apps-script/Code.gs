@@ -225,6 +225,14 @@ function transitionSession_(state, incoming, eventMs) {
   if (state.sessionStart === null) {
     if (prevCurrent !== null && incoming < prevCurrent) {
       isNew = true;
+    } else if (
+      prevCurrent !== null &&
+      incoming <= prevCurrent &&
+      eventMs !== null &&
+      state.lastEventAt !== null &&
+      eventMs - state.lastEventAt >= SESSION_GAP_MS
+    ) {
+      isNew = true;
     }
   } else if (incoming >= prevMax && incoming > state.sessionLast) {
     state.sessionStart = null;
@@ -250,6 +258,9 @@ function transitionSession_(state, incoming, eventMs) {
     if (eventMs !== null) {
       state.sessionLastAt = eventMs;
     }
+  }
+  if (eventMs !== null) {
+    state.lastEventAt = eventMs;
   }
   return isNew;
 }
@@ -327,6 +338,7 @@ function loadState_(props, key) {
       sessionStart: null,
       sessionLast: null,
       sessionLastAt: null,
+      lastEventAt: null,
       firstReadDate: null,
     };
   }
@@ -339,6 +351,7 @@ function loadState_(props, key) {
       sessionStart: null,
       sessionLast: null,
       sessionLastAt: null,
+      lastEventAt: null,
       firstReadDate: null,
     };
   }
@@ -354,8 +367,7 @@ function formatChapter_(n) {
 }
 
 function formatDate_(ms) {
-  var d = new Date(ms);
-  return MONTHS[d.getMonth()] + " " + d.getDate() + ", " + d.getFullYear();
+  return Utilities.formatDate(new Date(ms), Session.getScriptTimeZone(), "MMM d, yyyy", "en-US");
 }
 
 function parseDocDate_(s) {
@@ -363,5 +375,5 @@ function parseDocDate_(s) {
   if (!m) return null;
   var month = MONTHS.indexOf(m[1]);
   if (month < 0) return null;
-  return Date.UTC(parseInt(m[3], 10), month, parseInt(m[2], 10), 12);
+  return new Date(parseInt(m[3], 10), month, parseInt(m[2], 10), 12).getTime();
 }

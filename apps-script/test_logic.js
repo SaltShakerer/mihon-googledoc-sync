@@ -51,6 +51,18 @@ function makeSandbox(paragraphTexts) {
       MimeType: { JSON: "application/json" },
       createTextOutput: (s) => ({ setMimeType: () => ({ text: s }) }),
     },
+    Session: {
+      getScriptTimeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    },
+    Utilities: {
+      formatDate: (date, tz, _pattern, _locale) => {
+        const parts = new Intl.DateTimeFormat("en-US", {
+          timeZone: tz, month: "short", day: "numeric", year: "numeric",
+        }).formatToParts(date);
+        const get = (t) => parts.find((p) => p.type === t).value;
+        return `${get("month")} ${get("day")}, ${get("year")}`;
+      },
+    },
   };
   vm.createContext(sandbox);
   const code = fs.readFileSync(path.join(__dirname, "Code.gs"), "utf8");
@@ -156,7 +168,16 @@ function check(name, cond, extra) {
   check("date unavailable preserved", body.texts()[0] === "Manga E — 8.0 — Ch. 6 — date unavailable", body.texts()[0]);
 }
 
-// 12. Auth + ping
+// 12. A later reread starting at the same chapter where the previous one ended
+{
+  const { sandbox, body } = makeSandbox(["Manga F — 8.5 — Ch. 20 — Jan 1, 2026"]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e1", title: "Manga F", chapter: 12, read_at: T(2026, 3, 1) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e2", title: "Manga F", chapter: 21, read_at: T(2026, 4, 1) });
+  const r3 = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e3", title: "Manga F", chapter: 21, read_at: T(2026, 9, 1) });
+  check("same-chapter reread after gap", r3.reason === "reread" && body.texts()[0].includes("Reread Mar 1, 2026") && body.texts()[0].includes("Reread Sep 1, 2026"), body.texts()[0]);
+}
+
+// 13. Auth + ping
 {
   const { sandbox } = makeSandbox([]);
   check("ping ok", post(sandbox, { kind: "ping", secret: "s3cr3t" }).status === "ok");

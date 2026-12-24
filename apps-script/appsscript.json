@@ -1,5 +1,4 @@
 {
-  "timeZone": "Asia/Shanghai",
   "webapp": {
     "executeAs": "USER_DEPLOYING",
     "access": "ANYONE_ANONYMOUS"

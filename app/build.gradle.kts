@@ -53,8 +53,6 @@ android {
                 storePassword = System.getenv("storePassword")
                 keyAlias = System.getenv("keyAlias")
                 keyPassword = System.getenv("keyPassword")
-                isV1SigningEnabled = true
-                isV2SigningEnabled = true
             }
         }
     } else if (keystorePropertiesFile.exists()) {
