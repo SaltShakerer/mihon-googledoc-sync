@@ -45,6 +45,9 @@ class TrackChapter(
         setupJobOnFailure: Boolean = true,
         readAt: Instant = Clock.System.now(),
     ) {
+        if (setupJobOnFailure && readEventStore.getItems().isNotEmpty()) {
+            ReadEventWorker.setupTask(context)
+        }
         coroutineScope {
             var tracks = getTracks.await(mangaId)
             tracks = enrollReadEventTrackersIfNeeded(mangaId, tracks)
@@ -59,7 +62,7 @@ class TrackChapter(
                 if (service is ReadEventTracker) {
                     return@mapNotNull async {
                         runCatching {
-                            recordReadEvent(context, track, service, mangaId, chapterNumber, readAt, setupJobOnFailure)
+                            recordReadEvent(context, track, mangaId, chapterNumber, readAt, setupJobOnFailure)
                         }
                     }
                 }
@@ -98,7 +101,7 @@ class TrackChapter(
     suspend fun flushReadEvents() {
         readEventStore.getItems().forEach { event ->
             val track = getTracks.awaitOne(event.trackId)
-            if (track == null) {
+            if (track == null || track.mangaId != event.mangaId) {
                 readEventStore.remove(event.eventId)
                 return@forEach
             }
@@ -137,18 +140,17 @@ class TrackChapter(
 
         val manga = getManga.await(mangaId) ?: return tracks
         val source = sourceManager.getOrStub(manga.source)
-        if (unenrolled.none { it.accept(source) }) {
-            return tracks
-        }
-
-        addTracks.bindEnhancedTrackers(manga, source)
+        unenrolled
+            .filter { it.accept(source) }
+            .forEach { service ->
+                runCatching { addTracks.bindEnhancedTracker(manga, service) }
+            }
         return getTracks.await(mangaId)
     }
 
     private suspend fun recordReadEvent(
         context: Context,
         track: DomainTrack,
-        service: ReadEventTracker,
         mangaId: Long,
         chapterNumber: Double,
         readAt: Instant,
@@ -163,15 +165,14 @@ class TrackChapter(
         )
         readEventStore.add(event)
 
-        try {
-            val updatedTrack = service.onChapterReadEvent(track.toDbTrack(), chapterNumber, readAt)
-            upsertTrack.await(updatedTrack.toDomainTrack(idRequired = true)!!)
-            readEventStore.remove(event.eventId)
-        } catch (e: Exception) {
+        // Drain in FIFO order so an older queued read is never delivered after a newer one.
+        flushReadEvents()
+
+        if (readEventStore.getItems().any { it.eventId == event.eventId }) {
             if (setupJobOnFailure) {
                 ReadEventWorker.setupTask(context)
             }
-            throw e
+            throw Exception("Failed to sync read event for chapter $chapterNumber")
         }
     }
 }

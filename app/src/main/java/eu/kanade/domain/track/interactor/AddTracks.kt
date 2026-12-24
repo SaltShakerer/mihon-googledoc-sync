@@ -77,17 +77,7 @@ class AddTracks(
             .filter { it.accept(source) }
             .forEach { service ->
                 try {
-                    service.match(manga)?.let { track ->
-                        track.manga_id = manga.id
-                        val _ = (service as Tracker).bind(track)
-                        upsertTrack.await(track.toDomainTrack(idRequired = false)!!)
-
-                        syncChapterProgressWithTrack.await(
-                            manga.id,
-                            track.toDomainTrack(idRequired = false)!!,
-                            service,
-                        )
-                    }
+                    bindEnhancedTracker(manga, service)
                 } catch (e: Exception) {
                     logcat(
                         LogPriority.WARN,
@@ -95,5 +85,18 @@ class AddTracks(
                     ) { "Could not match manga: ${manga.title} with service $service" }
                 }
             }
+    }
+
+    suspend fun bindEnhancedTracker(manga: Manga, service: EnhancedTracker) {
+        val track = service.match(manga) ?: return
+        track.manga_id = manga.id
+        val _ = (service as Tracker).bind(track)
+        upsertTrack.await(track.toDomainTrack(idRequired = false)!!)
+
+        syncChapterProgressWithTrack.await(
+            manga.id,
+            track.toDomainTrack(idRequired = false)!!,
+            service,
+        )
     }
 }

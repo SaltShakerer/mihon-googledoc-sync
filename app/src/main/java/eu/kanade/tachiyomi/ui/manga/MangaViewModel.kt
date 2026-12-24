@@ -25,6 +25,7 @@ import eu.kanade.core.util.insertSeparators
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.chapter.interactor.GetAvailableScanlators
 import eu.kanade.domain.chapter.interactor.SetReadStatus
+import eu.kanade.domain.chapter.interactor.SetReadStatus.Result.Success
 import eu.kanade.domain.manga.interactor.GetExcludedScanlators
 import eu.kanade.domain.manga.interactor.SetExcludedScanlators
 import eu.kanade.domain.manga.interactor.UpdateManga
@@ -44,6 +45,7 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
+import eu.kanade.tachiyomi.data.track.ReadEventTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
@@ -54,6 +56,7 @@ import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -781,12 +784,12 @@ class MangaViewModel(
         if (chapters.isEmpty()) return
         viewModelScope.launch {
             // The read state is written even if the screen closes, the tracking prompt isn't
-            appScope.launch {
-                val _ = setReadStatus.await(
+            val statusResult = appScope.async {
+                setReadStatus.await(
                     read = read,
                     chapters = chapters.toTypedArray(),
                 )
-            }.join()
+            }.await()
 
             if (!read || successState?.hasLoggedInTrackers == false || autoTrackState == AutoTrackState.NEVER) {
                 return@launch
@@ -796,7 +799,14 @@ class MangaViewModel(
 
             val tracks = getTracks.await(mangaId)
             val maxChapterNumber = chapters.maxOf { it.chapterNumber }
-            val shouldPromptTrackingUpdate = tracks.any { track -> maxChapterNumber > track.lastChapterRead }
+            val hasReadEventTrackers = tracks.any { trackerManager.get(it.trackerId) is ReadEventTracker }
+            if (hasReadEventTrackers && statusResult is Success && maxChapterNumber > 0.0) {
+                // Rereads and skipped chapters can be below the stored chapter; send a real read event.
+                trackChapter.await(context, mangaId, maxChapterNumber, readAt = kotlin.time.Clock.System.now())
+            }
+            val shouldPromptTrackingUpdate = tracks
+                .filter { trackerManager.get(it.trackerId) !is ReadEventTracker }
+                .any { track -> maxChapterNumber > track.lastChapterRead }
 
             if (!shouldPromptTrackingUpdate) return@launch
             if (autoTrackState == AutoTrackState.ALWAYS) {

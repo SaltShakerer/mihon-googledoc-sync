@@ -1,3 +1,6 @@
+// Adapted from https://github.com/mihonapp/mihon (DelayedTrackingStore.kt)
+// Copyright 2026 Mihon Contributors, Apache-2.0
+
 package eu.kanade.domain.track.store
 
 import android.content.Context
@@ -35,6 +38,11 @@ class ReadEventStore(
     @Synchronized
     fun remove(eventId: String) {
         save(getItems().filterNot { it.eventId == eventId })
+    }
+
+    @Synchronized
+    fun clear() {
+        preferences.edit { remove(KEY_EVENTS) }
     }
 
     @Synchronized

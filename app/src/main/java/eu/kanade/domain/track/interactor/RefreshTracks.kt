@@ -3,6 +3,7 @@ package eu.kanade.domain.track.interactor
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.track.model.toDbTrack
 import eu.kanade.domain.track.model.toDomainTrack
+import eu.kanade.tachiyomi.data.track.ReadEventTracker
 import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,11 @@ class RefreshTracks(
                         return@async try {
                             val updatedTrack = service!!.refresh(track.toDbTrack()).toDomainTrack()!!
                             upsertTrack.await(updatedTrack)
-                            syncChapterProgressWithTrack.await(mangaId, updatedTrack, service)
+                            // Read-event trackers keep the actual last read chapter, which may be
+                            // below the continuous read prefix after a reread.
+                            if (service !is ReadEventTracker) {
+                                syncChapterProgressWithTrack.await(mangaId, updatedTrack, service)
+                            }
                             null
                         } catch (e: Throwable) {
                             service to e

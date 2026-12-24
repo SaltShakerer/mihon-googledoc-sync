@@ -5,6 +5,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.domain.track.interactor.AddTracks
+import eu.kanade.domain.track.store.ReadEventStore
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.database.models.Track
 import eu.kanade.tachiyomi.data.track.BaseTracker
@@ -21,7 +22,6 @@ import logcat.LogPriority
 import mihon.core.metro.AppCoroutineScope
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
-import tachiyomi.domain.history.interactor.GetHistory
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
@@ -38,10 +38,10 @@ class GoogleDoc(
     private val json: Json,
     private val getManga: Lazy<GetManga>,
     private val getChaptersByMangaId: Lazy<GetChaptersByMangaId>,
-    private val getHistory: Lazy<GetHistory>,
     private val getFavorites: Lazy<GetFavorites>,
     private val getTracks: Lazy<GetTracks>,
     private val sourceManager: Lazy<SourceManager>,
+    private val readEventStore: Lazy<ReadEventStore>,
     private val addTracks: Lazy<AddTracks>,
     @AppCoroutineScope private val appScope: CoroutineScope,
 ) : BaseTracker(13L, "GoogleDoc", dependencies),
@@ -76,7 +76,8 @@ class GoogleDoc(
             return track
         }
         applyProgressStatus(track, track.last_chapter_read)
-        postEvent(track, KIND_PROGRESS, track.last_chapter_read, lastReadAt(track.manga_id))
+        // Enrollment and status changes must not rewrite the Doc's historical read date.
+        postEvent(track, KIND_PROGRESS, track.last_chapter_read, readAt = null)
         return track
     }
 
@@ -108,10 +109,13 @@ class GoogleDoc(
             logout()
             throw e
         }
+        readEventStore.value.clear()
         appScope.launch { enrollLibrary() }
     }
 
     // Credentials are entered through the services login, not the enhanced-services noop login.
+    override val supportsNoopLogin: Boolean = false
+
     override fun loginNoop() = Unit
 
     override fun getAcceptedSources(): List<Long> = emptyList()
@@ -165,16 +169,9 @@ class GoogleDoc(
         getFavorites.value.await().forEach { manga ->
             val alreadyEnrolled = getTracks.value.await(manga.id).any { it.trackerId == id }
             if (!alreadyEnrolled) {
-                addTracks.value.bindEnhancedTrackers(manga, sourceManager.value.getOrStub(manga.source))
+                addTracks.value.bindEnhancedTracker(manga, this)
             }
         }
-    }
-
-    private suspend fun lastReadAt(mangaId: Long): Long? {
-        return getHistory.value.await(mangaId)
-            .mapNotNull { it.readAt }
-            .maxOrNull()
-            ?.toEpochMilliseconds()
     }
 
     private fun applyProgressStatus(track: Track, chapterNumber: Double) {

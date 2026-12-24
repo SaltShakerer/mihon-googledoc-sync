@@ -1,3 +1,6 @@
+// Adapted from https://github.com/mihonapp/mihon (DelayedTrackingUpdateWorker.kt)
+// Copyright 2026 Mihon Contributors, Apache-2.0
+
 package eu.kanade.domain.track.service
 
 import android.content.Context
@@ -29,10 +32,6 @@ class ReadEventWorker(private val context: Context, workerParams: WorkerParamete
 
     override suspend fun doWork(): Result {
         graph.inject(this)
-
-        if (runAttemptCount > 3) {
-            return Result.failure()
-        }
 
         withContext(Dispatchers.IO) {
             trackChapter.flushReadEvents()

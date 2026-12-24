@@ -23,6 +23,9 @@ interface EnhancedTracker {
      */
     fun getAcceptedSources(): List<Long>
 
+    val supportsNoopLogin: Boolean
+        get() = true
+
     fun loginNoop()
 
     /**
