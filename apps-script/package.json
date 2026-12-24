@@ -6,7 +6,7 @@
   "scripts": {
     "login": "clasp login",
     "push": "clasp push --force",
-    "deploy": "clasp push --force && clasp deploy --description \"Mihon GoogleDoc sync\""
+    "deploy": "clasp push --force"
   },
   "devDependencies": {
     "@google/clasp": "^3.0.0"

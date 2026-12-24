@@ -1,10 +1,11 @@
 /**
  * Mihon GoogleDoc sync endpoint.
  *
- * Receives desired-state progress events from the Mihon fork's GoogleDoc
- * tracker and updates chapter tokens in the tracking document in place.
- * Ratings, quotes, tier headings and historical dates are never rewritten;
- * only the chapter segment and the date following it are machine-owned.
+ * Receives desired-state progress and read events from the Mihon fork's
+ * GoogleDoc tracker and updates chapter tokens in the tracking document in
+ * place. Ratings, quotes, tier headings and historical dates are never
+ * rewritten; only the chapter segment and the date following it are
+ * machine-owned.
  *
  * Script Properties required:
  *   DOC_ID  - id of the Google Doc to update
@@ -12,8 +13,8 @@
  */
 
 var EM_DASH = " — ";
-var SESSION_GAP_MS = 30 * 24 * 60 * 60 * 1000;
 var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var SESSION_GAP_MS = 30 * 24 * 60 * 60 * 1000;
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
@@ -42,13 +43,20 @@ function jsonOut_(obj) {
 
 function handleEvent_(payload) {
   var props = PropertiesService.getScriptProperties();
+  var docId = props.getProperty("DOC_ID");
+  var secret = props.getProperty("SECRET");
   if (!payload || typeof payload !== "object") {
     return { status: "error", reason: "bad_request" };
   }
-  if (payload.secret !== props.getProperty("SECRET")) {
+  if (!docId || !secret || payload.secret !== secret) {
     return { status: "error", reason: "unauthorized" };
   }
   if (payload.kind === "ping") {
+    try {
+      DocumentApp.openById(docId);
+    } catch (err) {
+      return { status: "error", reason: "doc_unavailable" };
+    }
     return { status: "ok", reason: "ping" };
   }
   if (payload.kind !== "read" && payload.kind !== "progress") {
@@ -61,23 +69,40 @@ function handleEvent_(payload) {
     return { status: "error", reason: "bad_request" };
   }
 
-  var doc = DocumentApp.openById(props.getProperty("DOC_ID"));
+  var doc = DocumentApp.openById(docId);
   var body = doc.getBody();
   var matches = findMatches_(body, payload);
   if (matches.length > 1) {
     return { status: "ok", reason: "ambiguous", current_chapter: null };
   }
 
-  var key = stateKey_(matches.length === 1 ? matches[0].parsed.titleSeg : payload.title);
+  var key = stateKey_(docId, matches.length === 1 ? matches[0].parsed.titleSeg : payload.title);
   var state = loadState_(props, key);
-  var reason;
+  var eventId = payload.event_id || "";
+  var eventMs = typeof payload.read_at === "number" ? payload.read_at : null;
 
-  if (matches.length === 1) {
-    reason = applyToEntry_(matches[0].paragraph, matches[0].parsed, payload, state);
-  } else {
-    reason = appendEntry_(body, payload, state);
+  if (eventId && state.lastEventId === eventId) {
+    return { status: "ok", reason: "duplicate", current_chapter: state.currentChapter };
+  }
+  if (
+    payload.kind === "read" &&
+    eventMs !== null &&
+    state.lastEventAt !== null &&
+    eventMs < state.lastEventAt
+  ) {
+    return { status: "ok", reason: "stale", current_chapter: state.currentChapter };
   }
 
+  var reason;
+  if (matches.length === 1) {
+    reason = applyToEntry_(matches[0].paragraph, matches[0].parsed, payload, state, eventMs);
+  } else {
+    reason = appendEntry_(body, payload, state, eventMs);
+  }
+
+  if (reason !== "unparsed" && reason !== "already-ahead") {
+    state.lastEventId = eventId;
+  }
   saveState_(props, key, state);
   return { status: "ok", reason: reason, current_chapter: state.currentChapter };
 }
@@ -107,13 +132,25 @@ function parseEntry_(text) {
     parsed = {
       titleSeg: parts[0],
       chapterSeg: parts[2].trim(),
-      dateSeg: parts.slice(3).join(EM_DASH),
+      dateSeg: parts.slice(3).join(EM_DASH).trim(),
+    };
+  } else if (parts.length === 3 && isChapterSegment_(parts[2].trim())) {
+    parsed = {
+      titleSeg: parts[0],
+      chapterSeg: parts[2].trim(),
+      dateSeg: "",
     };
   } else if (parts.length === 3 && isChapterSegment_(parts[1].trim())) {
     parsed = {
       titleSeg: parts[0],
       chapterSeg: parts[1].trim(),
       dateSeg: parts[2],
+    };
+  } else if (parts.length === 2 && isChapterSegment_(parts[1].trim())) {
+    parsed = {
+      titleSeg: parts[0],
+      chapterSeg: parts[1].trim(),
+      dateSeg: "",
     };
   }
   if (!parsed) return null;
@@ -127,38 +164,74 @@ function isChapterSegment_(seg) {
 }
 
 function parseChapterSegment_(seg) {
-  var numeric = seg.match(/^Ch\.\s*(\d+(?:\.\d+)?)(?:\/(.+))?$/);
+  var numeric = seg.match(/^Ch\.\s*(\d+(?:\.\d+)?)(?:\/(.+))?$/i);
   if (numeric) {
     return { type: "numeric", value: parseFloat(numeric[1]), suffix: numeric[2] || null };
   }
-  if (/^Complete\b/.test(seg)) {
+  if (/^Complete\b/i.test(seg)) {
     return { type: "complete" };
   }
   return { type: "other" };
 }
 
-function applyToEntry_(paragraph, parsed, payload, state) {
+function applyToEntry_(paragraph, parsed, payload, state, eventMs) {
   var seg = parsed.chapterInfo;
   var incoming = payload.chapter;
-  var eventMs = typeof payload.read_at === "number" ? payload.read_at : null;
+  var dateMatch = parsed.dateSeg.match(/^([A-Z][a-z]{2} \d{1,2}, \d{4})/);
 
   if (state.currentChapter === null && seg.type === "numeric") {
     state.currentChapter = seg.value;
     state.maxChapter = Math.max(state.maxChapter || 0, seg.value);
+    if (dateMatch && state.lastEventAt === null) {
+      state.lastEventAt = parseDocDate_(dateMatch[1]);
+    }
+  }
+
+  if (payload.kind === "progress") {
+    // Progress is an enrollment/status backfill: never rewrite historical dates,
+    // never interrupt an active reread, and never overwrite a Complete marker.
+    if (state.sessionStart !== null) {
+      return "reread-active";
+    }
+    if (seg.type !== "numeric") {
+      state.currentChapter = incoming;
+      state.maxChapter = Math.max(state.maxChapter || 0, incoming);
+      return "complete";
+    }
+    if (incoming <= seg.value) {
+      return "already-ahead";
+    }
+    var progressSuffix = updatedSuffix_(seg.suffix, incoming, payload.latest_chapter);
+    replaceLiteral_(
+      paragraph,
+      parsed.chapterSeg,
+      "Ch. " + formatChapter_(incoming) + (progressSuffix !== null ? "/" + progressSuffix : ""),
+    );
+    state.currentChapter = incoming;
+    state.maxChapter = Math.max(state.maxChapter || 0, incoming);
+    return "applied";
   }
 
   if (seg.type === "complete") {
-    if (state.currentChapter === null) {
-      state.currentChapter = incoming;
-      state.maxChapter = Math.max(state.maxChapter || 0, incoming);
+    var completeIsNew = false;
+    if (payload.kind === "read" && state.currentChapter === null && eventMs !== null) {
+      completeIsNew = true;
+      state.sessionStart = incoming;
+      state.sessionLast = incoming;
+      state.sessionLastAt = eventMs;
+      state.lastEventAt = eventMs;
+    } else {
+      completeIsNew = transitionSession_(state, incoming, eventMs);
+      if (state.currentChapter === null) {
+        state.currentChapter = incoming;
+      }
     }
-    if (payload.kind === "read" && transitionSession_(state, incoming, eventMs) && eventMs !== null) {
+    state.currentChapter = incoming;
+    state.maxChapter = Math.max(state.maxChapter || 0, incoming);
+    if (completeIsNew && eventMs !== null) {
       appendRereadSuffix_(paragraph, eventMs, state);
-      state.currentChapter = incoming;
       return "reread";
     }
-    if (payload.kind === "read") state.currentChapter = incoming;
-    state.maxChapter = Math.max(state.maxChapter || 0, incoming);
     return "complete";
   }
 
@@ -166,19 +239,12 @@ function applyToEntry_(paragraph, parsed, payload, state) {
     return "unparsed";
   }
 
-  var newSession = false;
-  if (payload.kind === "read") {
-    newSession = transitionSession_(state, incoming, eventMs);
-  }
+  var newSession = transitionSession_(state, incoming, eventMs);
+  var newChapterSeg = "Ch. " + formatChapter_(incoming) +
+    (updatedSuffix_(seg.suffix, incoming, payload.latest_chapter) !== null
+      ? "/" + updatedSuffix_(seg.suffix, incoming, payload.latest_chapter)
+      : "");
 
-  var targetChapter = payload.kind === "read" ? incoming : Math.max(seg.value, incoming);
-  var suffix = seg.suffix;
-  if (suffix !== null && typeof payload.latest_chapter === "number") {
-    suffix = formatChapter_(payload.latest_chapter);
-  }
-  var newChapterSeg = "Ch. " + formatChapter_(targetChapter) + (suffix !== null ? "/" + suffix : "");
-
-  var dateMatch = parsed.dateSeg.match(/^([A-Z][a-z]{2} \d{1,2}, \d{4})/);
   var newDateStr = dateMatch ? dateMatch[1] : null;
   if (eventMs !== null && dateMatch) {
     var existingMs = parseDocDate_(dateMatch[1]);
@@ -197,6 +263,10 @@ function applyToEntry_(paragraph, parsed, payload, state) {
   if (changed) {
     var oldLiteral = dateMatch ? parsed.chapterSeg + EM_DASH + dateMatch[1] : parsed.chapterSeg;
     var newLiteral = dateMatch ? newChapterSeg + EM_DASH + newDateStr : newChapterSeg;
+    if (oldLiteral === newLiteral) {
+      oldLiteral = parsed.chapterSeg;
+      newLiteral = newChapterSeg;
+    }
     replaceLiteral_(paragraph, oldLiteral, newLiteral);
   }
 
@@ -204,19 +274,14 @@ function applyToEntry_(paragraph, parsed, payload, state) {
     appendRereadSuffix_(paragraph, eventMs, state);
   }
 
-  state.currentChapter = payload.kind === "read" ? incoming : targetChapter;
-  state.maxChapter = Math.max(state.maxChapter || 0, incoming, state.currentChapter);
-
-  if (newSession) return "reread";
-  if (!changed) {
-    return payload.kind === "read" && incoming === seg.value ? "duplicate" : "already-ahead";
-  }
-  return "applied";
+  state.currentChapter = incoming;
+  state.maxChapter = Math.max(state.maxChapter || 0, incoming);
+  return newSession ? "reread" : (changed ? "applied" : "duplicate");
 }
 
-// Returns true when this event starts a new reread session. A session
-// continues until its chapters pass the previous maximum; jumping backwards
-// again after a month-long gap also starts a new session.
+// Returns true when this event starts a new reread session. Sessions continue
+// below the previous maximum and end when chapters pass that maximum; a
+// month-long gap below the maximum starts a new session.
 function transitionSession_(state, incoming, eventMs) {
   var prevCurrent = state.currentChapter;
   var prevMax = state.maxChapter || 0;
@@ -239,12 +304,15 @@ function transitionSession_(state, incoming, eventMs) {
     state.sessionLast = null;
     state.sessionLastAt = null;
   } else if (
-    incoming < prevCurrent &&
     eventMs !== null &&
     state.sessionLastAt !== null &&
-    eventMs - state.sessionLastAt >= SESSION_GAP_MS
+    eventMs - state.sessionLastAt >= SESSION_GAP_MS &&
+    incoming < prevMax
   ) {
     isNew = true;
+  } else if (incoming < prevCurrent && eventMs !== null && state.sessionLastAt !== null) {
+    // A backwards jump within a session that is older than the session's
+    // latest event is a replay of an earlier chapter; leave session intact.
   }
 
   if (isNew) {
@@ -255,7 +323,7 @@ function transitionSession_(state, incoming, eventMs) {
     if (incoming > state.sessionLast) {
       state.sessionLast = incoming;
     }
-    if (eventMs !== null) {
+    if (eventMs !== null && (state.sessionLastAt === null || eventMs > state.sessionLastAt)) {
       state.sessionLastAt = eventMs;
     }
   }
@@ -268,9 +336,8 @@ function transitionSession_(state, incoming, eventMs) {
 function appendRereadSuffix_(paragraph, eventMs, state) {
   var parsed = parseEntry_(paragraph.getText());
   if (!parsed) return;
-  var dateSeg = parsed.dateSeg;
   var rereadStr = formatDate_(eventMs);
-  if (dateSeg.indexOf(", Reread " + rereadStr) >= 0) return;
+  if (parsed.dateSeg.indexOf(", Reread " + rereadStr) >= 0) return;
 
   var addition = "";
   var firstLine = String(paragraph.getText()).split("\n")[0];
@@ -278,27 +345,70 @@ function appendRereadSuffix_(paragraph, eventMs, state) {
     addition += ", First read " + formatDate_(state.firstReadDate);
   }
   addition += ", Reread " + rereadStr;
-  replaceLiteral_(paragraph, dateSeg, dateSeg + addition);
+
+  if (!parsed.dateSeg) {
+    var plainReread = (state.firstReadDate && firstLine.indexOf("First read ") < 0
+      ? "First read " + formatDate_(state.firstReadDate) + ", "
+      : "") + "Reread " + rereadStr;
+    var withSeparator = parsed.chapterSeg + EM_DASH;
+    if (paragraph.getText().indexOf(withSeparator) >= 0) {
+      replaceLiteral_(paragraph, withSeparator, withSeparator + plainReread);
+    } else {
+      replaceLiteral_(paragraph, parsed.chapterSeg, withSeparator + plainReread);
+    }
+  } else {
+    replaceLiteral_(paragraph, parsed.dateSeg, parsed.dateSeg + addition);
+  }
 }
 
-function appendEntry_(body, payload, state) {
-  var dateStr = typeof payload.read_at === "number" ? formatDate_(payload.read_at) : "date unavailable";
-  var line = payload.title + EM_DASH + "Ch. " + formatChapter_(payload.chapter) + EM_DASH + dateStr;
+function appendEntry_(body, payload, state, eventMs) {
+  var dateStr = eventMs !== null ? formatDate_(eventMs) : "date unavailable";
+  var line = payload.title.replace(/[\n\r]/g, " ").replace(/ — /g, " - ") +
+    EM_DASH + "Ch. " + formatChapter_(payload.chapter) + EM_DASH + dateStr;
   body.appendParagraph(line);
   state.currentChapter = payload.chapter;
   state.maxChapter = Math.max(state.maxChapter || 0, payload.chapter);
-  if (payload.kind === "read" && typeof payload.read_at === "number") {
-    state.firstReadDate = payload.read_at;
+  state.lastEventAt = eventMs;
+  if (payload.kind === "read" && eventMs !== null) {
+    state.firstReadDate = eventMs;
   }
   return "appended";
 }
 
 function replaceLiteral_(paragraph, oldStr, newStr) {
+  if (!oldStr) {
+    throw new Error("Refusing to replace an empty string");
+  }
   paragraph.replaceText(escapeRegExp_(oldStr), newStr);
+  if (paragraph.getText().indexOf(newStr) < 0) {
+    throw new Error("Document text changed unexpectedly during sync");
+  }
 }
 
 function escapeRegExp_(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function updatedSuffix_(existingSuffix, targetChapter, latestChapter) {
+  if (existingSuffix === null || existingSuffix === undefined) {
+    return typeof latestChapter === "number" && isFinite(latestChapter) && latestChapter > targetChapter
+      ? formatChapter_(latestChapter)
+      : null;
+  }
+  var numericSuffix = existingSuffix.match(/^\d+(?:\.\d+)?$/);
+  if (!numericSuffix) {
+    return existingSuffix;
+  }
+  var suffixValue = parseFloat(existingSuffix);
+  if (
+    typeof latestChapter === "number" &&
+    isFinite(latestChapter) &&
+    latestChapter > suffixValue &&
+    latestChapter > targetChapter
+  ) {
+    return formatChapter_(latestChapter);
+  }
+  return existingSuffix;
 }
 
 function titleCandidates_(payload) {
@@ -325,8 +435,16 @@ function normalizeTitle_(s) {
     .trim();
 }
 
-function stateKey_(title) {
-  return "state:" + normalizeTitle_(title).replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80);
+function stateKey_(docId, title) {
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    normalizeTitle_(title),
+  );
+  var hex = digest.map(function (b) {
+    var v = (b < 0 ? b + 256 : b).toString(16);
+    return v.length === 1 ? "0" + v : v;
+  }).join("");
+  return "state:" + docId + ":" + hex;
 }
 
 function loadState_(props, key) {
@@ -339,6 +457,7 @@ function loadState_(props, key) {
       sessionLast: null,
       sessionLastAt: null,
       lastEventAt: null,
+      lastEventId: "",
       firstReadDate: null,
     };
   }
@@ -352,6 +471,7 @@ function loadState_(props, key) {
       sessionLast: null,
       sessionLastAt: null,
       lastEventAt: null,
+      lastEventId: "",
       firstReadDate: null,
     };
   }
@@ -367,7 +487,10 @@ function formatChapter_(n) {
 }
 
 function formatDate_(ms) {
-  return Utilities.formatDate(new Date(ms), Session.getScriptTimeZone(), "MMM d, yyyy", "en-US");
+  var parts = Utilities.formatDate(new Date(ms), Session.getScriptTimeZone(), "yyyy-MM-dd")
+    .split("-")
+    .map(Number);
+  return MONTHS[parts[1] - 1] + " " + parts[2] + ", " + parts[0];
 }
 
 function parseDocDate_(s) {

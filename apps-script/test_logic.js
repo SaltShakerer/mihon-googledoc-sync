@@ -55,12 +55,14 @@ function makeSandbox(paragraphTexts) {
       getScriptTimeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
     Utilities: {
-      formatDate: (date, tz, _pattern, _locale) => {
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      computeDigest: (_algo, value) => Array.from(require("crypto").createHash("sha256").update(value).digest()),
+      formatDate: (date, tz, _pattern) => {
         const parts = new Intl.DateTimeFormat("en-US", {
-          timeZone: tz, month: "short", day: "numeric", year: "numeric",
+          timeZone: tz, month: "2-digit", day: "2-digit", year: "numeric",
         }).formatToParts(date);
         const get = (t) => parts.find((p) => p.type === t).value;
-        return `${get("month")} ${get("day")}, ${get("year")}`;
+        return `${get("year")}-${get("month")}-${get("day")}`;
       },
     },
   };
@@ -144,11 +146,23 @@ function check(name, cond, extra) {
   check("appended reread gains First read", body.texts()[1] === "Brand New — Ch. 2 — Feb 1, 2027, First read Dec 15, 2026, Reread Feb 1, 2027", body.texts()[1]);
 }
 
-// 9. Slash-total notation preserved and total refreshed from payload
+// 9. Slash-total notation preserved and total refreshed from payload (read event)
 {
   const { sandbox, body } = makeSandbox(["Manga D — 9.6 — Ch. 40/40.5 — May 23, 2026"]);
-  post(sandbox, { kind: "progress", secret: "s3cr3t", event_id: "e1", title: "Manga D", chapter: 41, latest_chapter: 42.5, read_at: T(2026, 12, 1) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e1", title: "Manga D", chapter: 41, latest_chapter: 42.5, read_at: T(2026, 12, 1) });
   check("slash total updated", body.texts()[0] === "Manga D — 9.6 — Ch. 41/42.5 — Dec 1, 2026", body.texts()[0]);
+}
+
+// 9b. Slash-total never downgrades or overwrites non-numeric suffixes
+{
+  const { sandbox, body } = makeSandbox([
+    "Manga D2 — 9.6 — Ch. 40/40.5 — May 23, 2026",
+    "Manga D3 — 9.0 — Ch. 40/ongoing — May 23, 2026",
+  ]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e1", title: "Manga D2", chapter: 20, latest_chapter: 12, read_at: T(2026, 12, 1) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e2", title: "Manga D3", chapter: 41, latest_chapter: 43, read_at: T(2026, 12, 1) });
+  check("slash suffix not downgraded", body.texts()[0] === "Manga D2 — 9.6 — Ch. 20/40.5 — Dec 1, 2026, Reread Dec 1, 2026", body.texts()[0]);
+  check("non-numeric slash suffix preserved", body.texts()[1] === "Manga D3 — 9.0 — Ch. 41/ongoing — Dec 1, 2026", body.texts()[1]);
 }
 
 // 10. Ambiguous titles fail loud, untouched
@@ -183,6 +197,74 @@ function check(name, cond, extra) {
   check("ping ok", post(sandbox, { kind: "ping", secret: "s3cr3t" }).status === "ok");
   check("wrong secret rejected", post(sandbox, { kind: "ping", secret: "nope" }).reason === "unauthorized");
   check("bad payload", post(sandbox, { kind: "read", secret: "s3cr3t", title: "", chapter: 1 }).reason === "bad_request");
+}
+
+// 14. H3: stale out-of-order replay is dropped without regressing chapter or date
+{
+  const { sandbox, body } = makeSandbox(["Manga I — 9.0 — Ch. 40 — Jan 1, 2026"]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "new", title: "Manga I", chapter: 21, read_at: T(2026, 6, 1) });
+  const stale = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "old", title: "Manga I", chapter: 20, read_at: T(2026, 5, 1) });
+  check("stale replay dropped", stale.reason === "stale" && body.texts()[0] === "Manga I — 9.0 — Ch. 21 — Jun 1, 2026, Reread Jun 1, 2026", body.texts()[0]);
+}
+
+// 15. H4: progress event never rewrites the historical date
+{
+  const { sandbox, body } = makeSandbox(["Manga H — 9.4 — Ch. 41 — May 1, 2026"]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "r1", title: "Manga H", chapter: 10, read_at: T(2026, 12, 15) });
+  const r2 = post(sandbox, { kind: "progress", secret: "s3cr3t", event_id: "p1", title: "Manga H", chapter: 41, read_at: T(2026, 12, 15) });
+  check("progress preserves date", r2.reason === "reread-active" && body.texts()[0] === "Manga H — 9.4 — Ch. 10 — Dec 15, 2026, Reread Dec 15, 2026", body.texts()[0]);
+}
+
+// 16. M1: active reread session restarts after a month-long gap
+{
+  const { sandbox, body } = makeSandbox(["Manga G — 9.0 — Ch. 40 — Jan 1, 2026"]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e1", title: "Manga G", chapter: 10, read_at: T(2026, 3, 1) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e2", title: "Manga G", chapter: 20, read_at: T(2026, 3, 5) });
+  const r3 = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e3", title: "Manga G", chapter: 25, read_at: T(2026, 5, 10) });
+  check("active session gap restart", r3.reason === "reread" && body.texts()[0].includes("Reread May 10, 2026"), body.texts()[0]);
+}
+
+// 17. M2: fresh-state Complete entry starts reread on first read event
+{
+  const { sandbox, body } = makeSandbox(["Manga C2 — 9.2 — Complete — Oct 29, 2022"]);
+  const r = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "c1", title: "Manga C2", chapter: 5, read_at: T(2026, 12, 1) });
+  check("fresh complete reread", r.reason === "reread" && body.texts()[0] === "Manga C2 — 9.2 — Complete — Oct 29, 2022, Reread Dec 1, 2026", body.texts()[0]);
+}
+
+// 18. M4/M5: non-Latin and punctuation titles do not share state; DOC_ID namespaces state
+{
+  const { sandbox, body } = makeSandbox([
+    "薬屋のひとりごと — 9.0 — Ch. 20 — Jan 1, 2026",
+    "呪術廻戦 — 8.0 — Ch. 10 — Feb 1, 2026",
+    "Manga A — 9.0 — Ch. 50 — Jan 1, 2026",
+    "Manga-A — 8.0 — Ch. 10 — Jan 1, 2026",
+  ]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e1", title: "薬屋のひとりごと", chapter: 21, read_at: T(2026, 12, 1) });
+  const r2 = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e2", title: "呪術廻戦", chapter: 11, read_at: T(2026, 12, 2) });
+  check("non-Latin titles isolated", r2.reason === "applied" && !body.texts()[1].includes("Reread"), body.texts()[1]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e3", title: "Manga A", chapter: 51, read_at: T(2026, 12, 1) });
+  const r4 = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e4", title: "Manga-A", chapter: 11, read_at: T(2026, 12, 2) });
+  check("punctuation titles isolated", r4.reason === "applied" && !body.texts()[3].includes("Reread"), body.texts()[3]);
+}
+
+// 19. M13: rated entry with missing date parses; empty date segment is safe on reread
+{
+  const { sandbox, body } = makeSandbox([
+    "Manga O — 9.0 — Ch. 5",
+    "Manga J — 9.0 — Ch. 5 — ",
+  ]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e1", title: "Manga O", chapter: 6, read_at: T(2026, 12, 1) });
+  check("rated missing date parsed", body.texts().length === 2 && body.texts()[0] === "Manga O — 9.0 — Ch. 6", body.texts());
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "e2", title: "Manga J", chapter: 3, read_at: T(2026, 12, 1) });
+  check("empty date safe on reread", body.texts()[1] === "Manga J — 9.0 — Ch. 3 — Reread Dec 1, 2026", body.texts()[1]);
+}
+
+// 20. event_id dedupe
+{
+  const { sandbox, body } = makeSandbox(["Manga P — 8.0 — Ch. 5 — Jan 1, 2026"]);
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "same-id", title: "Manga P", chapter: 6, read_at: T(2026, 12, 1) });
+  const r = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "same-id", title: "Manga P", chapter: 6, read_at: T(2026, 12, 1) });
+  check("event_id dedupe", r.reason === "duplicate" && body.texts()[0] === "Manga P — 8.0 — Ch. 6 — Dec 1, 2026", body.texts()[0]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
