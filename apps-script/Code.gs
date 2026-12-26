@@ -100,6 +100,9 @@ function handleEvent_(payload) {
   var reason;
   if (matches.length === 1) {
     reason = applyToEntry_(matches[0].paragraph, matches[0].parsed, payload, state, eventMs);
+  } else if (payload.kind === "progress") {
+    // Do not dump unmatched historical favorites into the Doc during login backfill.
+    return { status: "ok", reason: "ignored-backfill", current_chapter: null };
   } else {
     reason = appendEntry_(body, payload, state, eventMs);
   }
@@ -460,7 +463,12 @@ function appendEntry_(body, payload, state, eventMs) {
   var dateStr = eventMs !== null ? formatDate_(eventMs) : "date unavailable";
   var line = payload.title.replace(/[\n\r]/g, " ").replace(/ — /g, " - ") +
     EM_DASH + "Ch. " + formatChapter_(payload.chapter) + EM_DASH + dateStr;
-  body.appendParagraph(line);
+  var inboxInsertAt = findInboxInsertIndex_(body);
+  if (inboxInsertAt >= 0) {
+    body.insertParagraph(inboxInsertAt, line);
+  } else {
+    body.appendParagraph(line);
+  }
   state.currentChapter = payload.chapter;
   state.maxChapter = Math.max(state.maxChapter || 0, payload.chapter);
   state.lastEventAt = eventMs;
@@ -468,6 +476,26 @@ function appendEntry_(body, payload, state, eventMs) {
     state.firstReadDate = eventMs;
   }
   return "appended";
+}
+
+function findInboxInsertIndex_(body) {
+  for (var i = 0; i < body.getNumChildren(); i++) {
+    var child = body.getChild(i);
+    if (child.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
+    var text = child.getText().trim();
+    if (/^Inbox\b/i.test(text)) {
+      var insertAt = i + 1;
+      for (var j = i + 1; j < body.getNumChildren(); j++) {
+        var next = body.getChild(j);
+        if (next.getType() !== DocumentApp.ElementType.PARAGRAPH) break;
+        var nextText = next.getText().trim();
+        if (/^(Scratch Notes|Full Reading History)\b/i.test(nextText)) break;
+        insertAt = j + 1;
+      }
+      return insertAt;
+    }
+  }
+  return -1;
 }
 
 function replaceLiteral_(paragraph, oldStr, newStr) {
