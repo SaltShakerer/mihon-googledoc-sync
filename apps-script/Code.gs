@@ -191,9 +191,24 @@ function updateRecentlyActive_(body, title, chapter, eventMs, isReread) {
 function findMatches_(body, payload) {
   var candidates = titleCandidates_(payload);
   var matches = [];
+  var skipSection = false;
   for (var i = 0; i < body.getNumChildren(); i++) {
     var child = body.getChild(i);
     if (child.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
+    var text = child.getText().trim();
+    if (/^(Recently Active|Scratch Notes)\b/i.test(text)) {
+      skipSection = true;
+      continue;
+    }
+    if (skipSection) {
+      if (child.getHeading && child.getHeading() !== DocumentApp.ParagraphHeading.NORMAL) {
+        skipSection = false;
+      } else if (/^(9\.|8s|Low 8s|7s|Other|Inbox|Full Reading)/i.test(text)) {
+        skipSection = false;
+      } else {
+        continue;
+      }
+    }
     var parsed = parseEntry_(child.getText());
     if (!parsed) continue;
     var entryCandidates = entryTitleCandidates_(parsed.titleSeg);

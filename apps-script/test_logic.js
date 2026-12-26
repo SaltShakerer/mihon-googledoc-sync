@@ -327,5 +327,17 @@ function check(name, cond, extra) {
   check("recently active preserves next heading", body.texts()[6] === "9.0 — Great", body.texts());
 }
 
+// 23. Duplicate lookup via alt-title must NOT collide with Recently Active line
+{
+  const { sandbox } = makeSandbox([
+    "Recently Active",
+    "9.0–9.49 — Peakable",
+    "English Title (Japanese Alt) — 9.4 — Ch. 60 — Apr 30, 2026",
+  ]);
+  const r1 = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "alt-1", title: "Japanese Alt", chapter: 61, read_at: T(2026, 12, 25) });
+  const r2 = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "alt-1", title: "Japanese Alt", chapter: 61, read_at: T(2026, 12, 25) });
+  check("alt-title dup skips Recently Active", r1.reason === "applied" && r2.reason === "duplicate", { r1, r2 });
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
