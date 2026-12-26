@@ -464,9 +464,22 @@ function appendEntry_(body, payload, state, eventMs) {
   var line = payload.title.replace(/[\n\r]/g, " ").replace(/ — /g, " - ") +
     EM_DASH + "Ch. " + formatChapter_(payload.chapter) + EM_DASH + dateStr;
   var inboxInsertAt = findInboxInsertIndex_(body);
+  var coverBlob = fetchCoverBlob_(payload.title, payload.alt_titles || []);
   if (inboxInsertAt >= 0) {
-    body.insertParagraph(inboxInsertAt, line);
+    if (coverBlob) {
+      var imgPara = body.insertParagraph(inboxInsertAt, "");
+      var img = imgPara.appendInlineImage(coverBlob);
+      img.setHeight(82).setWidth(58);
+      body.insertParagraph(inboxInsertAt + 1, line);
+    } else {
+      body.insertParagraph(inboxInsertAt, line);
+    }
   } else {
+    if (coverBlob) {
+      var endImgPara = body.appendParagraph("");
+      var endImg = endImgPara.appendInlineImage(coverBlob);
+      endImg.setHeight(82).setWidth(58);
+    }
     body.appendParagraph(line);
   }
   state.currentChapter = payload.chapter;
@@ -476,6 +489,35 @@ function appendEntry_(body, payload, state, eventMs) {
     state.firstReadDate = eventMs;
   }
   return "appended";
+}
+
+function fetchCoverBlob_(title, altTitles) {
+  if (typeof UrlFetchApp === "undefined") return null;
+  var queries = [title].concat(altTitles || []);
+  var query = "query ($search: String) { Media(search: $search, type: MANGA) { coverImage { large } } }";
+  for (var i = 0; i < Math.min(queries.length, 3); i++) {
+    var q = String(queries[i] || "").trim();
+    if (!q) continue;
+    try {
+      var resp = UrlFetchApp.fetch("https://graphql.anilist.co", {
+        method: "post",
+        contentType: "application/json",
+        muteHttpExceptions: true,
+        payload: JSON.stringify({ query: query, variables: { search: q } }),
+      });
+      if (resp.getResponseCode() !== 200) continue;
+      var data = JSON.parse(resp.getContentText());
+      var coverUrl = data && data.data && data.data.Media && data.data.Media.coverImage && data.data.Media.coverImage.large;
+      if (!coverUrl) continue;
+      var imgResp = UrlFetchApp.fetch(coverUrl, { muteHttpExceptions: true });
+      if (imgResp.getResponseCode() === 200) {
+        return imgResp.getBlob();
+      }
+    } catch (err) {
+      // Fail soft: text entry still saves even if cover lookup fails.
+    }
+  }
+  return null;
 }
 
 function findInboxInsertIndex_(body) {
