@@ -201,14 +201,13 @@ function findMatches_(body, payload) {
       continue;
     }
     if (skipSection) {
-      if (child.getHeading && child.getHeading() !== DocumentApp.ParagraphHeading.NORMAL) {
-        skipSection = false;
-      } else if (/^(9\.|8s|Low 8s|7s|Other|Inbox|Full Reading)/i.test(text)) {
+      if (/^(9\.|8s|Low 8s|7s|Other|Inbox|Full Reading)/i.test(text)) {
         skipSection = false;
       } else {
         continue;
       }
     }
+    if (/^-\s+/.test(text)) continue;
     var parsed = parseEntry_(child.getText());
     if (!parsed) continue;
     var entryCandidates = entryTitleCandidates_(parsed.titleSeg);
