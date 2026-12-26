@@ -9,5 +9,10 @@ import kotlin.time.Instant
  */
 interface ReadEventTracker {
 
-    suspend fun onChapterReadEvent(track: Track, chapterNumber: Double, readAt: Instant): Track
+    suspend fun onChapterReadEvent(
+        track: Track,
+        chapterNumber: Double,
+        readAt: Instant,
+        eventId: String? = null,
+    ): Track
 }

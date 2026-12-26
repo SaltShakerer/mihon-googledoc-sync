@@ -37,11 +37,16 @@ class ReadEventWorker(private val context: Context, workerParams: WorkerParamete
             trackChapter.flushReadEvents()
         }
 
-        return if (readEventStore.getItems().isEmpty()) Result.success() else Result.retry()
+        return when {
+            readEventStore.getItems().isEmpty() -> Result.success()
+            runAttemptCount >= MAX_ATTEMPTS -> Result.failure()
+            else -> Result.retry()
+        }
     }
 
     companion object {
         private const val TAG = "ReadEventUpdate"
+        private const val MAX_ATTEMPTS = 10
 
         fun setupTask(context: Context) {
             val constraints = Constraints(

@@ -86,6 +86,7 @@ Script Properties (`DOC_ID`, `SECRET`) are not managed by clasp.
 ## 7. Go live
 
 1. Script properties: set `DOC_ID` to the original Doc's ID.
-2. Delete all `state:*` script properties before switching so pilot state
-   cannot leak into the original Doc's reread inference.
+2. Optional cleanup: delete pilot `state:*` script properties to reclaim quota
+   (`state:*` keys are already namespaced by `DOC_ID`, so pilot state cannot
+   collide with the live Doc).
 3. No app change needed. Future script updates follow the clasp section above.

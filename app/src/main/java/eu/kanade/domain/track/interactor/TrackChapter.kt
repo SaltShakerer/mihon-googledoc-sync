@@ -15,6 +15,8 @@ import eu.kanade.tachiyomi.data.track.TrackerManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.GetManga
@@ -98,18 +100,20 @@ class TrackChapter(
         }
     }
 
-    suspend fun flushReadEvents() {
-        readEventStore.getItems().forEach { event ->
+    suspend fun flushReadEvents() = flushMutex.withLock {
+        for (event in readEventStore.getItems()) {
             val track = getTracks.awaitOne(event.trackId)
             if (track == null || track.mangaId != event.mangaId) {
                 readEventStore.remove(event.eventId)
-                return@forEach
+                continue
             }
 
             val tracker = trackerManager.get(track.trackerId)
             val service = tracker as? ReadEventTracker
             if (tracker == null || !tracker.isLoggedIn || service == null) {
-                return@forEach
+                // Login clears the queue, so events for logged-out trackers can never deliver.
+                readEventStore.remove(event.eventId)
+                continue
             }
 
             try {
@@ -117,11 +121,14 @@ class TrackChapter(
                     track.toDbTrack(),
                     event.chapterNumber,
                     Instant.fromEpochMilliseconds(event.readAt),
+                    eventId = event.eventId,
                 )
                 upsertTrack.await(updatedTrack.toDomainTrack(idRequired = true)!!)
                 readEventStore.remove(event.eventId)
             } catch (e: Exception) {
                 logcat(LogPriority.WARN, e) { "Failed to flush read event ${event.eventId}" }
+                // Preserve strict FIFO order: never send a newer event past a failed older one.
+                return@withLock
             }
         }
     }
@@ -174,5 +181,9 @@ class TrackChapter(
             }
             throw Exception("Failed to sync read event for chapter $chapterNumber")
         }
+    }
+
+    private companion object {
+        val flushMutex = Mutex()
     }
 }

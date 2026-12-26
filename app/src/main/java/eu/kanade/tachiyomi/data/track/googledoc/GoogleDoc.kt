@@ -81,10 +81,15 @@ class GoogleDoc(
         return track
     }
 
-    override suspend fun onChapterReadEvent(track: Track, chapterNumber: Double, readAt: Instant): Track {
+    override suspend fun onChapterReadEvent(
+        track: Track,
+        chapterNumber: Double,
+        readAt: Instant,
+        eventId: String?,
+    ): Track {
         track.last_chapter_read = chapterNumber
         applyProgressStatus(track, chapterNumber)
-        postEvent(track, KIND_READ, chapterNumber, readAt.toEpochMilliseconds())
+        postEvent(track, KIND_READ, chapterNumber, readAt.toEpochMilliseconds(), eventId)
         return track
     }
 
@@ -182,13 +187,19 @@ class GoogleDoc(
         }
     }
 
-    private suspend fun postEvent(track: Track, kind: String, chapterNumber: Double, readAt: Long?) {
+    private suspend fun postEvent(
+        track: Track,
+        kind: String,
+        chapterNumber: Double,
+        readAt: Long?,
+        eventId: String? = null,
+    ) {
         val manga = getManga.value.await(track.manga_id)
         val chapters = manga?.let { getChaptersByMangaId.value.await(it.id) }.orEmpty()
         val latestChapter = chapters.filter { it.isRecognizedNumber }.maxOfOrNull { it.chapterNumber }
 
         val event = GoogleDocEvent(
-            eventId = "${track.remote_id}-$kind-$chapterNumber-${readAt ?: 0}",
+            eventId = eventId ?: "${track.remote_id}-$kind-$chapterNumber-${readAt ?: 0}",
             kind = kind,
             secret = getPassword(),
             title = manga?.title ?: track.title,
