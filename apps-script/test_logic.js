@@ -25,18 +25,40 @@ class FakeBody {
     this.children.push(p);
     return p;
   }
+  insertParagraph(index, text) {
+    const p = new FakeParagraph(text);
+    this.children.splice(index, 0, p);
+    return p;
+  }
+  removeChild(child) {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+  }
   texts() { return this.children.map((c) => c.getText()); }
 }
 
-function makeSandbox(paragraphTexts) {
+function makeSandbox(paragraphTexts, extraProps = {}) {
   const body = new FakeBody(paragraphTexts);
   const doc = { getBody: () => body };
-  const props = new Map([["SECRET", "s3cr3t"], ["DOC_ID", "fake-doc"]]);
+  const props = new Map([["SECRET", "s3cr3t"], ["DOC_ID", "fake-doc"], ...Object.entries(extraProps)]);
+  const sheets = new Map();
+  const makeSheet = (name) => {
+    const rows = [];
+    const sheet = { name, rows, appendRow: (r) => rows.push(r) };
+    sheets.set(name, sheet);
+    return sheet;
+  };
   const sandbox = {
     console,
     DocumentApp: {
       ElementType: { PARAGRAPH: "PARAGRAPH" },
       openById: () => doc,
+    },
+    SpreadsheetApp: {
+      openById: () => ({
+        getSheetByName: (name) => sheets.get(name) || null,
+        insertSheet: (name) => makeSheet(name),
+      }),
     },
     PropertiesService: {
       getScriptProperties: () => ({
@@ -69,7 +91,7 @@ function makeSandbox(paragraphTexts) {
   vm.createContext(sandbox);
   const code = fs.readFileSync(path.join(__dirname, "Code.gs"), "utf8");
   vm.runInContext(code, sandbox);
-  return { sandbox, body };
+  return { sandbox, body, sheets };
 }
 
 function post(sandbox, payload) {
@@ -265,6 +287,44 @@ function check(name, cond, extra) {
   post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "same-id", title: "Manga P", chapter: 6, read_at: T(2026, 12, 1) });
   const r = post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "same-id", title: "Manga P", chapter: 6, read_at: T(2026, 12, 1) });
   check("event_id dedupe", r.reason === "duplicate" && body.texts()[0] === "Manga P — 8.0 — Ch. 6 — Dec 1, 2026", body.texts()[0]);
+}
+
+// 21. Companion Reading History Sheet logs read/reread events only (no progress/duplicate/stale)
+{
+  const { sandbox, sheets } = makeSandbox(
+    ["Manga Q — 9.0 — Ch. 20 — Jan 1, 2026"],
+    { SHEET_ID: "fake-sheet" },
+  );
+  post(sandbox, { kind: "progress", secret: "s3cr3t", event_id: "p1", title: "Manga Q", chapter: 20 });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "r1", title: "Manga Q", chapter: 21, read_at: T(2026, 12, 10) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "r1", title: "Manga Q", chapter: 21, read_at: T(2026, 12, 10) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "r2", title: "Manga Q", chapter: 5, read_at: T(2026, 12, 11) });
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "r3", title: "Manga Q", chapter: 6, read_at: T(2026, 12, 12) });
+  const rows = sheets.get("History").rows;
+  check("sheet header + 3 read rows", rows.length === 4, rows);
+  check("sheet flags reread session", rows[1][5] === "no" && rows[2][5] === "yes" && rows[3][5] === "yes", rows);
+}
+
+// 22. Recently Active block updates in place (newest first, deduped, capped at 5)
+{
+  const { sandbox, body } = makeSandbox([
+    "Recently Active (auto — last 5)",
+    "9.0 — Great",
+    "M1 — 9.0 — Ch. 1 — Jan 1, 2026",
+    "M2 — 9.0 — Ch. 1 — Jan 1, 2026",
+    "M3 — 9.0 — Ch. 1 — Jan 1, 2026",
+    "M4 — 9.0 — Ch. 1 — Jan 1, 2026",
+    "M5 — 9.0 — Ch. 1 — Jan 1, 2026",
+    "M6 — 9.0 — Ch. 1 — Jan 1, 2026",
+  ]);
+  for (let i = 1; i <= 6; i++) {
+    post(sandbox, { kind: "read", secret: "s3cr3t", event_id: `ra-${i}`, title: `M${i}`, chapter: 2, read_at: T(2026, 12, i) });
+  }
+  post(sandbox, { kind: "read", secret: "s3cr3t", event_id: "ra-2b", title: "M2", chapter: 3, read_at: T(2026, 12, 7) });
+  const lines = body.texts().slice(1, 6);
+  check("recently active capped at 5 newest", lines.length === 5 && lines[0].startsWith("- M2 — Ch. 3") && lines[1].startsWith("- M6 — Ch. 2"), lines);
+  check("recently active deduped M2", lines.filter((l) => l.startsWith("- M2 ")).length === 1, lines);
+  check("recently active preserves next heading", body.texts()[6] === "9.0 — Great", body.texts());
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

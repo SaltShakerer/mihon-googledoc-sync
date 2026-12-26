@@ -8,13 +8,17 @@
  * machine-owned.
  *
  * Script Properties required:
- *   DOC_ID  - id of the Google Doc to update
- *   SECRET  - shared secret the tracker sends with every request
+ *   DOC_ID   - id of the Google Doc to update
+ *   SECRET   - shared secret the tracker sends with every request
+ * Optional:
+ *   SHEET_ID - id of the companion Google Sheet for raw reading history
  */
 
 var EM_DASH = " — ";
 var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 var SESSION_GAP_MS = 30 * 24 * 60 * 60 * 1000;
+var RECENT_LIMIT = 5;
+var HISTORY_SHEET_NAME = "History";
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
@@ -104,7 +108,84 @@ function handleEvent_(payload) {
     state.lastEventId = eventId;
   }
   saveState_(props, key, state);
+
+  if (payload.kind === "read" && reason !== "duplicate" && reason !== "stale") {
+    var entryTitle = matches.length === 1 ? matches[0].parsed.titleSeg : payload.title;
+    var isReread = reason === "reread" || state.sessionStart !== null;
+    updateRecentlyActive_(body, entryTitle, payload.chapter, eventMs, isReread);
+    appendHistoryRow_(props, entryTitle, payload.chapter, eventMs, isReread, reason, eventId);
+  }
   return { status: "ok", reason: reason, current_chapter: state.currentChapter };
+}
+
+function appendHistoryRow_(props, title, chapter, eventMs, isReread, reason, eventId) {
+  var sheetId = props.getProperty("SHEET_ID");
+  if (!sheetId) return;
+  try {
+    var ss = SpreadsheetApp.openById(sheetId);
+    var sheet = ss.getSheetByName(HISTORY_SHEET_NAME);
+    if (!sheet) {
+      sheet = ss.insertSheet(HISTORY_SHEET_NAME);
+      sheet.appendRow(["timestamp_iso", "date", "title", "chapter", "type", "reread", "event_id"]);
+    }
+    var iso = eventMs !== null ? new Date(eventMs).toISOString() : "";
+    var dateStr = eventMs !== null ? formatDate_(eventMs) : "date unavailable";
+    sheet.appendRow([
+      iso,
+      dateStr,
+      title,
+      chapter,
+      reason,
+      isReread ? "yes" : "no",
+      eventId || "",
+    ]);
+  } catch (err) {
+    // History sheet failure must not block or roll back the Doc update.
+    console.warn("History sheet append failed: " + err);
+  }
+}
+
+function updateRecentlyActive_(body, title, chapter, eventMs, isReread) {
+  var headingIdx = -1;
+  for (var i = 0; i < body.getNumChildren(); i++) {
+    var child = body.getChild(i);
+    if (child.getType() !== DocumentApp.ElementType.PARAGRAPH) continue;
+    var text = child.getText().trim();
+    if (/^Recently Active\b/i.test(text)) {
+      headingIdx = i;
+      break;
+    }
+  }
+  if (headingIdx < 0) return;
+
+  var dateStr = eventMs !== null ? formatDate_(eventMs) : "date unavailable";
+  var label = isReread ? " (reread)" : "";
+  var newLine = "- " + title + EM_DASH + "Ch. " + formatChapter_(chapter) + label + " · " + dateStr;
+
+  var normNew = normalizeTitle_(title);
+  var existing = [];
+  for (var j = headingIdx + 1; j < body.getNumChildren(); j++) {
+    var p = body.getChild(j);
+    if (p.getType() !== DocumentApp.ElementType.PARAGRAPH) break;
+    var line = p.getText();
+    if (!/^-\s+/.test(line)) break;
+    existing.push({ index: j, paragraph: p, text: line });
+  }
+
+  var lines = [newLine];
+  for (var k = 0; k < existing.length && lines.length < RECENT_LIMIT; k++) {
+    var itemTitle = existing[k].text.replace(/^-\s+/, "").split(EM_DASH)[0];
+    if (normalizeTitle_(itemTitle) !== normNew) {
+      lines.push(existing[k].text);
+    }
+  }
+
+  for (var m = existing.length - 1; m >= 0; m--) {
+    body.removeChild(existing[m].paragraph);
+  }
+  for (var n = 0; n < lines.length; n++) {
+    body.insertParagraph(headingIdx + 1 + n, lines[n]);
+  }
 }
 
 function findMatches_(body, payload) {
